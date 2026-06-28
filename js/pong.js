@@ -29,6 +29,8 @@ let puntosJugador2 = 0;
 let juegoIniciado = false;
 let juegoFinalizado = false;
 
+let pelota = null;
+
 function cls ()
 {
 	ctx.clearRect(0, 0, width, height);
@@ -112,6 +114,26 @@ function showPaleta (mostrar = true)
     }
 }
 
+function removeDecoys() {
+    for (let i = Entidad.entidades.length - 1; i >= 0; i--) {
+        const e = Entidad.entidades[i];
+        if (e instanceof Pelota && e.isDecoy) {
+            Entidad.entidades.splice(i, 1);
+        }
+    }
+}
+
+function removePowerUps() {
+    for (let i = Entidad.entidades.length - 1; i >= 0; i--) {
+        const e = Entidad.entidades[i];
+        if (e instanceof PowerUp) {
+            Entidad.entidades.splice(i, 1);
+        }
+    }
+}
+
+
+
 class Control
 {
     // Singleton
@@ -124,10 +146,14 @@ class Control
     static up = false;
     static down = false;
 
+    static skillLeft = false;
+    static skillRight = false;
+
     constructor ()
     {
         window.addEventListener('keydown',  Control.manageControl);
         window.addEventListener('keyup',    Control.manageControl);
+        
     }
 
     static getInstance ()
@@ -158,6 +184,13 @@ class Control
 
             case 'ArrowDown':
                 Control.down = evt.type === 'keydown';
+                break;
+            case 'KeyE':
+                Control.skillLeft = evt.type === 'keydown';
+                break;
+            case 'Enter':
+                Control.skillRight = evt.type === 'keydown';
+                if (evt.type === 'keydown') evt.preventDefault();
                 break;
         }
     }
@@ -282,6 +315,11 @@ class Paleta extends Entidad
     {
         this.dy = 0;
 
+        if (this.frozenUntil && Date.now() < this.frozenUntil) {
+            this.dy = 0;
+            return; // no se mueve mientras está congelada
+        }
+
         if (Control[this.teclaArriba])
             this.dy -= this.velocidad;
 
@@ -309,173 +347,160 @@ class Paleta extends Entidad
 
 class Pelota extends Entidad
 {
-    #radio = 10;
-    #jugador = null;
+    #radio = 8;
+    #ultimaPaleta = null;
 
     constructor ()
     {
         super();
-
         super.width = this.#radio * 2;
         super.height = this.#radio * 2;
-
-        this.color = 1;
-
+        this.color = 7;
+        this.dx = 0;
+        this.dy = 0;
         this.posicionInicial();
-    }
-
-    get jugador ()
-    {
-        return this.#jugador;
-    }
-
-    set jugador (val)
-    {
-        this.#jugador = val;
-
-        return val;
-    }
-
-    get width ()
-    {
-        return super.width;
-    }
-
-    set width (val)
-    {
-        super.width = val;
-        super.height = val;
-        this.#radio = val / 2;
-
-        return val;
-    }
-
-    get height ()
-    {
-        return super.height;
-    }
-
-    set height (val)
-    {
-        super.width = val;
-        super.height = val;
-        this.#radio = val / 2;
-
-        return val;
-    }
-
-    get radio ()
-    {
-        return this.#radio;
-    }
-
-    set radio (val)
-    {
-        this.#radio = val;
-
-        super.width = this.#radio * 2;
-        super.height = this.#radio * 2;
-
-        return val;
     }
 
     posicionInicial ()
     {
-        this.x = (gameArea.x2 - gameArea.x1) / 2 + gameArea.x1 - this.#radio;
-        this.y = gameArea.y2 - this.height * 2.2;
+        // Centrar la pelota
+        this.#radio = Math.max(6, Math.floor((gameArea.x2 - gameArea.x1) * 0.01));
+        super.width = this.#radio * 2;
+        super.height = this.#radio * 2;
+
+        this.x = Math.floor((gameArea.x2 + gameArea.x1) / 2 - this.#radio);
+        this.y = Math.floor((gameArea.y1 + gameArea.y2) / 2 - this.#radio);
+        this.dx = 0;
+        this.dy = 0;
+        this.#ultimaPaleta = null;
     }
 
     resetMovimiento ()
     {
-        const dx = 4 * (Math.random() < .5 ? -1 : 1);
-        const dy = -4;
-
-        this.dx = 0;
-        this.dy = 0;
-
-        const fn = _ => {
-            this.dx = dx;
-            this.dy = dy;
-        };
-
-        setTimeout(fn, 2000);
+        // Espera breve y sirve hacia un lado aleatorio
+        const speed = 4;
+        this.dx = 0; this.dy = 0;
+        setTimeout(() => {
+            const ang = (Math.random() * 0.6) - 0.3;
+            const dir = Math.random() < 0.5 ? -1 : 1;
+            this.dx = Math.cos(ang) * speed * dir;
+            this.dy = Math.sin(ang) * speed;
+        }, 250);
     }
 
     update ()
     {
-        // Update de la entidad
-        // Cambia la posición de la pelota
+        if (!juegoIniciado || juegoFinalizado) return;
+
         super.update();
         
-        // Rebote con escenario en horizontal
-        if (this.x <= gameArea.x1 || this.x >= gameArea.x2 - this.width)
-        {
-            this.dx *= -1;
+        
+        if (this._speedBoost && Date.now() > this._speedBoost.expiresAt) {
+            const prev = this._speedBoost;
+            if (typeof prev.prevDx === 'number' && typeof prev.prevDy === 'number') {
+                this.dx = prev.prevDx;
+                this.dy = prev.prevDy;
+            } else {
+                this.dx /= 1.5;
+                this.dy /= 1.5;
+            }
+            delete this._speedBoost;
         }
 
-        // Rebote con escenario en vertical
-        if (this.y <= gameArea.y1)
-        {
+
+        if (this.y <= gameArea.y1) {
+            this.y = gameArea.y1;
+            this.dy *= -1;
+        } else if (this.y + this.height >= gameArea.y2) {
+            this.y = gameArea.y2 - this.height;
             this.dy *= -1;
         }
+        
 
-        // ¿La pelota está tocando "abajo"?
-        if (this.y >= gameArea.y2 - this.height)
-        {
-            // Acá se perdió una vida
-            vidas -= 1;
-
-            if (vidas <= 0)
-            {
-                // Se terminó el juego
-                this.#jugador.remove();
-                this.remove();
-
-                finjuego = true;
-            }
-            else
-            {
-                // Reset de escenario
-                this.posicionInicial();
-                this.resetMovimiento();
-
-                this.#jugador.posicionInicial();
-            }
-
-            return;
-        }
-
+        // Colisiones con paletas y entidades
         for (const e of Entidad.entidades)
         {
-            // ¿Esta entidad, es la pelota? Si es así, saltear la verificación
-            if (e === this)
-            {
-                continue; // Saltea este paso del ciclo
-            }
+            if (e === this) continue;
 
             if (colision(this, e))
             {
-                // Verificar verticalmente
-                let pdy = this.dy;
-                this.y -= pdy; // Movemos para atrás un paso
+                //dar powerup al ultimo jugador que golpeo la pelota
+                if (e instanceof PowerUp) {
+                    const picker = this._ultimaPaleta || nearestPaletaTo(this);
+                    if (picker) e.onCollectedBy(picker);
+                    continue;
+                }
 
-                if (!colision(this, e)) this.dy *= -1;
-
-                this.y += pdy;
-
-                // Verificar horizontalmente
-                let pdx = this.dx;
-                this.x -= pdx;
-
-                if (!colision(this, e)) this.dx *= -1;
-
-                this.x += pdx;
-
-                if (e.onColision !== undefined)
+                if (e instanceof Paleta)
                 {
-                    e.onColision(this);
+                    if (this.x + this.width / 2 < e.x + e.width / 2) {
+                        this.x = e.x + e.width;
+                    } else {
+                        this.x = e.x - this.width;
+                    }
+
+                    // calcular ángulo según punto de impacto
+                    const rel = (this.y + this.height/2) - (e.y + e.height/2);
+                    const norm = rel / (e.height/2);
+                    const maxAngle = Math.PI / 3;
+                    const angle = norm * maxAngle;
+
+                    const speed = Math.min(10, Math.hypot(this.dx, this.dy) + 0.25);
+
+                    // Dirección según si fue la paleta izquierda o derecha
+                    const toRight = (e.x < (gameArea.x1 + gameArea.x2)/2);
+                    this.dx = Math.cos(angle) * speed * (toRight ? 1 : -1);
+                    this.dy = Math.sin(angle) * speed;
+
+                    if (this._speedBoost && this._speedBoost.revertOnBounce) {
+                        const prev = this._speedBoost;
+                        if (typeof prev.prevDx === 'number' && typeof prev.prevDy === 'number') {
+                            this.dx = prev.prevDx;
+                            this.dy = prev.prevDy;
+                        } else {
+                            this.dx /= 1.5;
+                            this.dy /= 1.5;
+                        }
+                        delete this._speedBoost;
+                    }
+
+
+                    // registrar última paleta que tocó
+                    this.#ultimaPaleta = e;
+                    this._ultimaPaleta = e;
+
+                    if (e.onColision !== undefined) e.onColision(this);
+                } else {
+                    let pdy = this.dy;
+                    this.y -= pdy;
+                    if (!colision(this, e)) this.dy *= -1;
+                    this.y += pdy;
+
+                    let pdx = this.dx;
+                    this.x -= pdx;
+                    if (!colision(this, e)) this.dx *= -1;
+                    this.x += pdx;
                 }
             }
+        }
+
+        // calcular puntos
+
+        if (!this.isDecoy && this.x + this.width < gameArea.x1)
+        {
+            puntosJugador2 += 1;
+            comprobarPuntoFin();
+            removeDecoys();
+            removePowerUps();
+            return;
+        }
+        else if (!this.isDecoy && this.x > gameArea.x2)
+        {
+            puntosJugador1 += 1;
+            comprobarPuntoFin();
+            removeDecoys();
+            removePowerUps();
+            return;
         }
     }
 
@@ -487,20 +512,205 @@ class Pelota extends Entidad
             this.#radio,
             this.color
         );
-
-
-        if (this.debug)
-        {
-            ctx.strokeStyle = '#00ff00';
-            ctx.strokeRect(
-                this.x + this.hitbox.x1, 
-                this.y + this.hitbox.y1, 
-                this.hitbox.x2 - this.hitbox.x1, 
-                this.hitbox.y2 - this.hitbox.y1, 
-            );
-        }
     }
 }
+
+class PowerUp extends Entidad {
+    // types: 'shrink', 'freezeProjectile', 'speedBall', 'decoy'
+    constructor(type, x, y) {
+        super();
+        this.type = type;
+        this.x = x;
+        this.y = y;
+        this.width = 40;    // aumento de tamaño
+        this.height = 40;
+        this.color = (type === 'shrink') ? 9 :
+                     (type === 'freezeProjectile') ? 3 :
+                     (type === 'speedBall') ? 11 : 13;
+        this.created = Date.now();
+    }
+
+    update() {
+        if (Date.now() - this.created > 12000) this.remove();
+    }
+
+    draw() {
+        rectFill(this.x, this.y, this.x + this.width, this.y + this.height, this.color);
+        ctx.fillStyle = '#000';
+        ctx.font = 'bold 14px sans';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const cx = this.x + this.width/2;
+        const cy = this.y + this.height/2;
+        const label = this.type === 'shrink' ? 'S' :
+                      this.type === 'freezeProjectile' ? 'P' :
+                      this.type === 'speedBall' ? 'F' : 'D';
+        ctx.fillText(label, cx, cy);
+    }
+
+    onCollectedBy(collectorPaleta) {
+        collectorPaleta.skill = {
+            type: this.type,
+            cooldown: 5000,
+            nextAvailable: Date.now() // disponible para usar inmediatamente
+        };
+        collectorPaleta.color = 14;
+        setTimeout(() => collectorPaleta.color = 12, 150);
+        this.remove();
+    }
+}
+
+
+class Projectil extends Entidad {
+    constructor(x,y,dir,owner) {
+        super();
+        this.x = x; this.y = y;
+        this.width = 8; this.height = 8;
+        this.dx = dir * 8;
+        this.dy = 0;
+        this.color = 9;
+        this.owner = owner;
+        this.life = 3000;
+        this.created = Date.now();
+    }
+
+    update() {
+        super.update();
+        for (const e of Entidad.entidades) {
+            if (e === this || e === this.owner) continue;
+            if (e instanceof Paleta && colision(this, e)) {
+                e.frozenUntil = Date.now() + 2000;
+                e.color = 3;
+                setTimeout(()=> e.color = 12, 600);
+                this.remove();
+                return;
+            }
+        }
+        if (Date.now() - this.created > this.life) this.remove();
+    }
+
+    draw() {
+        rectFill(this.x, this.y, this.x+this.width, this.y+this.height, this.color);
+    }
+}
+
+let lastPowerSpawn = 0;
+const POWER_SPAWN_INTERVAL = 8000;
+
+function spawnRandomPowerUp() {
+    const types = ['shrink', 'freezeProjectile', 'speedBall', 'decoy'];
+    const type = types[Math.floor(Math.random() * types.length)];
+    // intentar ubicar sin solaparse con paletas
+    for (let attempts = 0; attempts < 8; attempts++) {
+        const x = Math.random() * (gameArea.x2 - gameArea.x1 - 80) + gameArea.x1 + 40;
+        const y = Math.random() * (gameArea.y2 - gameArea.y1 - 80) + gameArea.y1 + 40;
+        const temp = { x, y, width: 30, height: 30, hitbox: { x1:0, y1:0, x2:30, y2:30 } };
+        let collideAny = false;
+        for (const e of Entidad.entidades) {
+            if (e instanceof Paleta) {
+                if (colision(temp, e)) { collideAny = true; break; }
+            }
+        }
+        if (!collideAny) { new PowerUp(type, x, y); return; }
+    }
+    // si no se encontró lugar, spawnear en centro seguro
+    new PowerUp(type, (gameArea.x1 + gameArea.x2)/2 - 15, (gameArea.y1 + gameArea.y2)/2 - 15);
+}
+
+
+function nearestPaletaTo(pelota) {
+    let best = null; let bestDist = 1e9;
+    for (const ent of Entidad.entidades) {
+        if (ent instanceof Paleta) {
+            const dx = (ent.x + ent.width/2) - (pelota.x + pelota.width/2);
+            const dy = (ent.y + ent.height/2) - (pelota.y + pelota.height/2);
+            const d = Math.hypot(dx, dy);
+            if (d < bestDist) { bestDist = d; best = ent; }
+        }
+    }
+    return best;
+}
+
+Paleta.prototype.useSkill = function() {
+    if (!this.skill) return false;
+    const now = Date.now();
+    if (this.skill.nextAvailable && now < this.skill.nextAvailable) return false;
+    const type = this.skill.type;
+
+    if (type === 'shrink') {
+        const opponent = (this.x < (gameArea.x1+gameArea.x2)/2) ? getRightPaleta() : getLeftPaleta();
+        if (!opponent) return false;
+        opponent.height = Math.max(24, opponent.height * 0.55);
+        setTimeout(()=> opponent.height = 100, 5000);
+    }
+    else if (type === 'freezeProjectile') {
+        const dir = (this.x < (gameArea.x1+gameArea.x2)/2) ? 1 : -1;
+        const px = this.x + (dir>0? this.width : -10);
+        const py = this.y + this.height/2 - 4;
+        new Projectil(px, py, dir, this);
+    }
+    else if (type === 'speedBall') {
+        const DURATION = 3500; 
+        for (const e of Entidad.entidades) {
+            if (e instanceof Pelota) {
+                if (!e._speedBoost) {
+                    // guardar estado previo
+                    e._speedBoost = {
+                        prevDx: e.dx,
+                        prevDy: e.dy,
+                        expiresAt: Date.now() + DURATION,
+                        revertOnBounce: true
+                    };
+                    e.dx *= 1.5;
+                    e.dy *= 1.5;
+                } else {
+                    e._speedBoost.expiresAt = Date.now() + DURATION;
+                }
+            }
+        }
+    }
+    else if (type === 'decoy') {
+        const fake = new Pelota();
+        fake.x = this.x + (this.x < (gameArea.x1+gameArea.x2)/2 ? this.width+4 : -fake.width-4);
+        fake.y = this.y + this.height/2 - fake.height/2;
+        const ang = (Math.random()*0.6)-0.3;
+        const dir = (this.x < (gameArea.x1+gameArea.x2)/2) ? 1 : -1;
+        fake.dx = Math.cos(ang)*3*dir;
+        fake.dy = Math.sin(ang)*3;
+        fake.isDecoy = true;
+        setTimeout(()=> {
+            fake.remove();
+        }, 4000);
+    }
+
+    this.skill.nextAvailable = now + (this.skill.cooldown || 5000);
+    this.skill = null;
+    return true;
+};
+
+function getLeftPaleta() {
+    for (const e of Entidad.entidades) if (e instanceof Paleta && e.x < (gameArea.x1+gameArea.x2)/2) return e;
+    return null;
+}
+function getRightPaleta() {
+    for (const e of Entidad.entidades) if (e instanceof Paleta && e.x > (gameArea.x1+gameArea.x2)/2) return e;
+    return null;
+}
+
+function handleSkillInput() {
+    const left = getLeftPaleta();
+    const right = getRightPaleta();
+
+    if (Control.skillLeft && left) {
+        left.useSkill();
+        Control.skillLeft = false; 
+    }
+    if (Control.skillRight && right) {
+        right.useSkill();
+        Control.skillRight = false;
+    }
+}
+
 
 function hud()
 {
@@ -512,8 +722,6 @@ function hud()
         gameArea.x2-gameArea.x1,
         gameArea.y2-gameArea.y1
     );
-
-    // Línea central
 
     for(let y=gameArea.y1; y<gameArea.y2; y+=30)
     {
@@ -545,6 +753,43 @@ function hud()
         'bold 40px sans',
         'center'
     );
+
+    const left = getLeftPaleta();
+    if (left && left.skill) {
+        const type = left.skill.type;
+        const next = left.skill.nextAvailable || 0;
+        const now = Date.now();
+        const cd = Math.max(0, (next - now));
+        // texto
+        textFill(type ? type.toUpperCase() : '', width/2-140, 10, 7, 'bold 16px sans', 'left', 'top');
+        // barra cooldown (50x8)
+        ctx.fillStyle = '#444';
+        ctx.fillRect(width/2-140, 36, 50, 8);
+        if (cd <= 0) ctx.fillStyle = '#6f6';
+        else {
+            ctx.fillStyle = '#f66';
+            const w = Math.max(0, 50 * (1 - (cd / (left.skill.cooldown || 5000))));
+            ctx.fillRect(width/2-140, 36, w, 8);
+        }
+    }
+
+    const right = getRightPaleta();
+    if (right && right.skill) {
+        const type = right.skill.type;
+        const next = right.skill.nextAvailable || 0;
+        const now = Date.now();
+        const cd = Math.max(0, (next - now));
+        textFill(type ? type.toUpperCase() : '', width/2+120, 10, 7, 'bold 16px sans', 'left', 'top');
+        ctx.fillStyle = '#444';
+        ctx.fillRect(width/2+120, 36, 50, 8);
+        if (cd <= 0) ctx.fillStyle = '#6f6';
+        else {
+            ctx.fillStyle = '#f66';
+            const w = Math.max(0, 50 * (1 - (cd / (right.skill.cooldown || 5000))));
+            ctx.fillRect(width/2+120, 36, w, 8);
+        }
+    }
+
 
     if(!juegoIniciado)
     {
@@ -578,6 +823,28 @@ function hud()
     }
 }
 
+// comprobar puntos para reiniciar o terminar partido
+function comprobarPuntoFin()
+{
+    // si  alguien llega a 10 finaliza el pertido
+    const WIN_SCORE = 10;
+    if (puntosJugador1 >= WIN_SCORE || puntosJugador2 >= WIN_SCORE)
+    {
+        juegoFinalizado = true;
+        juegoIniciado = false;
+        if (pelota) { pelota.dx = 0; pelota.dy = 0; pelota.posicionInicial(); }
+        return;
+    }
+
+    if (pelota)
+    {
+        removeDecoys();
+        removePowerUps();
+        pelota.posicionInicial();
+        pelota.resetMovimiento();
+    }
+}
+
 function init()
 {
     Control.getInstance();
@@ -599,6 +866,8 @@ function init()
         "down"
     );
 
+    pelota = new Pelota();
+
     document
     .getElementById("btnInicio")
     .addEventListener("click", iniciarJuego);
@@ -613,7 +882,9 @@ function iniciarJuego()
 
     juegoFinalizado = false;
     juegoIniciado = true;
-    //pelota.reset();
+    
+    pelota.posicionInicial();
+    pelota.resetMovimiento();
 }
 
 function update()
@@ -643,6 +914,12 @@ function draw ()
 
 function gameloop ()
 {
+    if (Date.now() - lastPowerSpawn > POWER_SPAWN_INTERVAL) {
+        lastPowerSpawn = Date.now();
+        spawnRandomPowerUp();
+    }
+
+    handleSkillInput()
 	update();
 	draw();
 
